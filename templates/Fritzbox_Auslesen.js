@@ -1,43 +1,110 @@
-// @templateName FRITZ!Box Anwesenheit
-// @category Netzwerk
+// @templateName FRITZ!Box Presence Detection
+// @templateName.de FRITZ!Box Anwesenheitserkennung
+// @category Network
+// @category.de Netzwerk
 // @author Jan Klee
-// @version 1.0
+// @version 2.1
 //
-// Prüft bis zu sechs MAC-Adressen über die FRITZ!Box.
-// Zeigt den Status jedes Geräts und den Gesamtstatus.
-// Aktualisierung alle 60 Sekunden.
+// Überwacht bis zu sechs MAC-Adressen über eine FRITZ!Box.
+// Erstellt eine Multi-Status-Anzeige mit Anwesenheit,
+// Heizungsmodus, Gerätestatus und Ausführungsdauer.
+// Aktualisierung automatisch alle 60 Sekunden.
+//
+// Anwesenheitsstatus:
+// 0 = Anwesend
+// 1 = Abwesend
+// 2 = Unbekannt / Fehler
 
-// @inputs 0
+// @inputs 1
+// @input1 Heizungsmodus: integer = 0 [0..4]
 
 // @params 10
-// @param1 fritzboxIP: string = "192.168.178.1"
-// @param2 benutzername: string
-// @param3 passwort: string
-// @param4 anzahlMAC: integer = 1 [1..6]
-// @param5 mac1: string = ""
-// @param6 mac2: string = ""
-// @param7 mac3: string = ""
-// @param8 mac4: string = ""
-// @param9 mac5: string = ""
-// @param10 mac6: string = ""
+// @param1 FritzBox_IP_Adresse: string = "192.168.178.1"
+// @param2 Benutzername: string
+// @param3 Passwort: string
+// @param4 Anzahl_MAC_Adressen: integer = 1 [1..6]
+// @param5 MAC_Adresse_1: string
+// @param6 MAC_Adresse_2: string
+// @param7 MAC_Adresse_3: string
+// @param8 MAC_Adresse_4: string
+// @param9 MAC_Adresse_5: string
+// @param10 MAC_Adresse_6: string
 
 // @outputs 2
-// @output1 multiStatus: string
-// @output2 praesenz: integer
+// @output1 Multi_Status_Ausgang
+// @output2 Anwesenheitsstatus: integer [0..2]
 
-// ---------------------------------------------
-// TIMER
-// ---------------------------------------------
+
+// --------------------------------------------------
+// INITIALISIERUNG
+// --------------------------------------------------
 
 if (node.trigger === "startup") {
     node.every(60000, "poll");
 }
 
+const startTime = node.now();
 const groupId = `FritzWLAN-${node.id}`;
 
-// ---------------------------------------------
+
+// --------------------------------------------------
 // HILFSFUNKTIONEN
-// ---------------------------------------------
+// --------------------------------------------------
+
+function duration() {
+    return Math.round(node.now() - startTime);
+}
+
+function entry(id, name, value, icon) {
+    return {
+        id,
+        name,
+        value: String(value),
+        icon
+    };
+}
+
+function multiStatus(values) {
+    return JSON.stringify({
+        group: {
+            id: groupId,
+            name: "FRITZ!Box WLAN",
+            values
+        },
+        update: true
+    });
+}
+
+function errorResult(message) {
+    return {
+        Multi_Status_Ausgang: multiStatus([
+            entry(
+                `${groupId}-ERR`,
+                "Anwesenheitsstatus",
+                "Unbekannt",
+                97
+            ),
+            entry(
+                `${groupId}-DETAIL`,
+                "Fehler",
+                message,
+                97
+            ),
+            entry(
+                `${groupId}-TIME`,
+                "Ausführungsdauer",
+                `${duration()} ms`,
+                46
+            )
+        ]),
+        Anwesenheitsstatus: 2
+    };
+}
+
+
+// --------------------------------------------------
+// MAC-ADRESSEN
+// --------------------------------------------------
 
 function normalizeMAC(mac) {
     return String(mac ?? "")
@@ -46,34 +113,19 @@ function normalizeMAC(mac) {
 }
 
 function formatMAC(mac) {
-    const value = normalizeMAC(mac);
+    const normalized = normalizeMAC(mac);
 
-    if (value.length !== 12) {
+    if (normalized.length !== 12) {
         return String(mac ?? "");
     }
 
-    return value.match(/.{2}/g).join(":");
+    return normalized.match(/.{2}/g).join(":");
 }
 
-function entry(id, name, value, icon) {
-    return {
-        id,
-        name,
-        value,
-        icon
-    };
-}
 
-function createMultiStatus(values) {
-    return JSON.stringify({
-        group: {
-            id: groupId,
-            name: "FRITZ!Box Anwesenheit",
-            values
-        },
-        update: true
-    });
-}
+// --------------------------------------------------
+// XML
+// --------------------------------------------------
 
 function extractXML(xml, tag) {
     const match = xml.match(
@@ -82,6 +134,11 @@ function extractXML(xml, tag) {
 
     return match ? match[1] : null;
 }
+
+
+// --------------------------------------------------
+// ONLINE-STATUS
+// --------------------------------------------------
 
 function isOnline(value) {
     return (
@@ -92,29 +149,27 @@ function isOnline(value) {
     );
 }
 
-// ---------------------------------------------
-// FRITZ!BOX LOGIN
-// ---------------------------------------------
+
+// --------------------------------------------------
+// FRITZ!BOX AUTHENTIFIZIERUNG
+// --------------------------------------------------
 
 async function login(base, user, password) {
 
-    const response = await fetch(
+    const challengeResponse = await fetch(
         `${base}/login_sid.lua?version=2`,
         { timeout: 10 }
     );
 
-    if (!response.ok) {
+    if (!challengeResponse.ok) {
         throw new Error(
-            `Login HTTP ${response.status}`
+            `Login-Challenge HTTP ${challengeResponse.status}`
         );
     }
 
-    const xml = await response.text();
+    const xml = await challengeResponse.text();
 
-    const challenge = extractXML(
-        xml,
-        "Challenge"
-    );
+    const challenge = extractXML(xml, "Challenge");
 
     if (!challenge) {
         throw new Error("Keine Login-Challenge");
@@ -123,7 +178,7 @@ async function login(base, user, password) {
     const parts = challenge.split("$");
 
     if (parts.length !== 5 || parts[0] !== "2") {
-        throw new Error("Challenge Version 2 erwartet");
+        throw new Error("Challenge nicht Version 2");
     }
 
     const iter1 = Number(parts[1]);
@@ -142,6 +197,8 @@ async function login(base, user, password) {
         throw new Error("Ungueltige Login-Challenge");
     }
 
+    // PBKDF2 Stufe 1
+
     const hash1 = crypto.pbkdf2(
         password,
         salt1,
@@ -153,6 +210,8 @@ async function login(base, user, password) {
             output: "hex"
         }
     );
+
+    // PBKDF2 Stufe 2
 
     const hash2 = crypto.pbkdf2(
         hash1,
@@ -167,16 +226,21 @@ async function login(base, user, password) {
         }
     );
 
-    const loginResponse = await fetch(
+    const response = `${salt2}$${hash2}`;
+
+    const url =
         `${base}/login_sid.lua?version=2` +
         `&username=${encodeURIComponent(user)}` +
-        `&response=${encodeURIComponent(salt2 + "$" + hash2)}`,
+        `&response=${encodeURIComponent(response)}`;
+
+    const loginResponse = await fetch(
+        url,
         { timeout: 10 }
     );
 
     if (!loginResponse.ok) {
         throw new Error(
-            `Anmeldung HTTP ${loginResponse.status}`
+            `Login HTTP ${loginResponse.status}`
         );
     }
 
@@ -185,15 +249,16 @@ async function login(base, user, password) {
     const sid = extractXML(loginXML, "SID");
 
     if (!sid || sid === "0000000000000000") {
-        throw new Error("Anmeldung fehlgeschlagen");
+        throw new Error("Login fehlgeschlagen");
     }
 
     return sid;
 }
 
-// ---------------------------------------------
-// GERÄTELISTE ABFRAGEN
-// ---------------------------------------------
+
+// --------------------------------------------------
+// FRITZ!BOX GERÄTELISTE
+// --------------------------------------------------
 
 async function getDevices(base, sid) {
 
@@ -209,48 +274,72 @@ async function getDevices(base, sid) {
 
     if (!response.ok) {
         throw new Error(
-            `Geräteliste HTTP ${response.status}`
+            `Hostliste HTTP ${response.status}`
         );
     }
 
-    const data = await response.json();
+    let data;
+
+    try {
+        data = await response.json();
+    } catch {
+        throw new Error("Hostdaten nicht lesbar");
+    }
 
     if (!data || !Array.isArray(data.network)) {
-        throw new Error("Ungültige Geräteliste");
+        throw new Error("Ungueltige Hostdaten");
     }
 
     return data.network;
 }
 
-// ---------------------------------------------
+
+// --------------------------------------------------
 // HAUPTPROGRAMM
-// ---------------------------------------------
+// --------------------------------------------------
 
 try {
 
-    const host = String(fritzboxIP ?? "")
-        .trim()
-        .replace(/^https?:\/\//i, "")
-        .replace(/\/+$/, "");
+    let host = String(
+        FritzBox_IP_Adresse ?? ""
+    ).trim();
 
-    const user = String(benutzername ?? "");
-    const password = String(passwort ?? "");
+    const user = String(
+        Benutzername ?? ""
+    );
 
-    const count = Number(anzahlMAC);
+    const password = String(
+        Passwort ?? ""
+    );
 
-    const macAddresses = [
-        mac1,
-        mac2,
-        mac3,
-        mac4,
-        mac5,
-        mac6
-    ].slice(0, count);
+    const count = Number(
+        Anzahl_MAC_Adressen
+    );
 
-    if (!host || !user || !password) {
-        throw new Error(
-            "FRITZ!Box Zugangsdaten fehlen"
-        );
+    const macParams = [
+        MAC_Adresse_1,
+        MAC_Adresse_2,
+        MAC_Adresse_3,
+        MAC_Adresse_4,
+        MAC_Adresse_5,
+        MAC_Adresse_6
+    ];
+
+
+    // ----------------------------------------------
+    // PARAMETER PRÜFEN
+    // ----------------------------------------------
+
+    if (!host) {
+        return errorResult("Keine FRITZ!Box IP");
+    }
+
+    if (!user) {
+        return errorResult("Kein Benutzername");
+    }
+
+    if (!password) {
+        return errorResult("Kein Passwort");
     }
 
     if (
@@ -258,12 +347,21 @@ try {
         count < 1 ||
         count > 6
     ) {
-        throw new Error(
-            "Ungültige Anzahl MAC-Adressen"
+        return errorResult(
+            "Anzahl MAC-Adressen ungueltig"
         );
     }
 
+    host = host
+        .replace(/^https?:\/\//i, "")
+        .replace(/\/+$/, "");
+
     const base = `http://${host}`;
+
+
+    // ----------------------------------------------
+    // FRITZ!BOX ABFRAGEN
+    // ----------------------------------------------
 
     const sid = await login(
         base,
@@ -276,30 +374,32 @@ try {
         sid
     );
 
-    // -----------------------------------------
-    // MAC-ADRESSEN PRÜFEN
-    // -----------------------------------------
 
-    const values = [];
+    // ----------------------------------------------
+    // MAC-ADRESSEN AUSWERTEN
+    // ----------------------------------------------
+
+    const macValues = [];
+
     let anyOnline = false;
     let invalidMAC = false;
 
-    for (let i = 0; i < macAddresses.length; i++) {
+    for (let i = 0; i < count; i++) {
 
-        const mac = formatMAC(macAddresses[i]);
+        const mac = formatMAC(macParams[i]);
         const normalized = normalizeMAC(mac);
 
         const id = `${groupId}-MAC${i + 1}`;
 
-        if (!/^[0-9A-F]{12}$/.test(normalized)) {
+        if (normalized.length !== 12) {
 
             invalidMAC = true;
 
-            values.push(
+            macValues.push(
                 entry(
                     id,
                     `MAC ${i + 1}`,
-                    "Ungültige MAC-Adresse",
+                    "ungueltig",
                     97
                 )
             );
@@ -314,11 +414,11 @@ try {
 
         if (!device) {
 
-            values.push(
+            macValues.push(
                 entry(
                     id,
                     mac,
-                    "Nicht gefunden",
+                    "nicht gefunden",
                     10
                 )
             );
@@ -326,61 +426,136 @@ try {
             continue;
         }
 
-        const online = isOnline(device.active);
+        const name = String(
+            device.name || mac
+        );
+
+        const ip = String(
+            device.ip ?? "n/a"
+        );
+
+        const iface = String(
+            device.iface ?? "n/a"
+        );
+
+        const online = isOnline(
+            device.active
+        );
 
         if (online) {
             anyOnline = true;
         }
 
-        values.push(
+        macValues.push(
             entry(
                 id,
-                String(device.name || mac),
-                online ? "Anwesend" : "Abwesend",
+                name,
+                `${online ? "Online" : "Offline"} | ${ip} | ${iface}`,
                 online ? 14 : 10
             )
         );
     }
 
-    // -----------------------------------------
-    // GESAMTSTATUS
-    // -----------------------------------------
 
-    let status;
-    let statusText;
-    let statusIcon;
+    // ----------------------------------------------
+    // ANWESENHEITSSTATUS
+    // ----------------------------------------------
+
+    let presenceStatus;
 
     if (anyOnline) {
-
-        status = 0;
-        statusText = "Anwesend";
-        statusIcon = 14;
-
+        presenceStatus = 0;
     } else if (invalidMAC) {
-
-        status = 2;
-        statusText = "Unbekannt";
-        statusIcon = 97;
-
+        presenceStatus = 2;
     } else {
-
-        status = 1;
-        statusText = "Abwesend";
-        statusIcon = 10;
+        presenceStatus = 1;
     }
 
-    values.unshift(
+
+    // ----------------------------------------------
+    // HAUSSTATUS
+    // ----------------------------------------------
+
+    const values = [];
+
+    let homeText;
+    let homeIcon;
+
+    if (presenceStatus === 0) {
+        homeText = "Jemand zu Hause";
+        homeIcon = 14;
+    } else if (presenceStatus === 1) {
+        homeText = "Niemand zu Hause";
+        homeIcon = 10;
+    } else {
+        homeText = "Anwesenheit unbekannt";
+        homeIcon = 97;
+    }
+
+    values.push(
         entry(
             `${groupId}-HOME`,
-            "Gesamtstatus",
-            statusText,
-            statusIcon
+            "Hausstatus",
+            homeText,
+            homeIcon
         )
     );
 
+
+    // ----------------------------------------------
+    // HEIZUNGSMODUS
+    // ----------------------------------------------
+
+    const heatModes = {
+        0: ["Automatik", 46],
+        1: ["Komfort", 14],
+        2: ["Standby", 10],
+        3: ["Nacht", 44],
+        4: ["Frost-/Hitzeschutz", 97]
+    };
+
+    const heat = heatModes[
+        Number(Heizungsmodus)
+    ] ?? ["Unbekannt", 46];
+
+    values.push(
+        entry(
+            `${groupId}-HEAT`,
+            "Heizungsmodus",
+            heat[0],
+            heat[1]
+        )
+    );
+
+
+    // ----------------------------------------------
+    // GERÄTE HINZUFÜGEN
+    // ----------------------------------------------
+
+    values.push(...macValues);
+
+
+    // ----------------------------------------------
+    // AUSFÜHRUNGSDAUER
+    // ----------------------------------------------
+
+    values.push(
+        entry(
+            `${groupId}-TIME`,
+            "Ausführungsdauer",
+            `${duration()} ms`,
+            46
+        )
+    );
+
+
+    // ----------------------------------------------
+    // AUSGÄNGE
+    // ----------------------------------------------
+
     return {
-        multiStatus: createMultiStatus(values),
-        praesenz: status
+        Multi_Status_Ausgang: multiStatus(values),
+        Anwesenheitsstatus: presenceStatus
     };
 
 } catch (error) {
@@ -390,21 +565,7 @@ try {
         String(error)
     );
 
-    return {
-        multiStatus: createMultiStatus([
-            entry(
-                `${groupId}-HOME`,
-                "Gesamtstatus",
-                "Unbekannt",
-                97
-            ),
-            entry(
-                `${groupId}-ERROR`,
-                "Fehler",
-                String(error.message ?? error),
-                97
-            )
-        ]),
-        praesenz: 2
-    };
+    return errorResult(
+        String(error.message ?? error)
+    );
 }
