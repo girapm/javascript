@@ -2,7 +2,7 @@
 // @templateName.de FRITZ!Box Anwesenheitserkennung
 // @category Network
 // @category.de Netzwerk
-// @author Jan Klee
+// @author JK
 // @version 2.1
 //
 // Überwacht bis zu sechs MAC-Adressen über eine FRITZ!Box.
